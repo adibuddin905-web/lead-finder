@@ -1,0 +1,2 @@
+# Lead Finder needs NO extra packages to run (it only uses what ships with Python).
+# Build/test tools are in requirements-dev.txt (installed automatically by GitHub Actions).
