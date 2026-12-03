@@ -30,7 +30,7 @@ def _default_transport(method, url, headers, data, timeout):
 
 class HttpClient:
     # minimum seconds between two requests to the same host (be polite to free services)
-    HOST_GAP = {"nominatim.openstreetmap.org": 1.1, "overpass-api.de": 2.0, "api.postalpincode.in": 0.5}
+    HOST_GAP = {"nominatim.openstreetmap.org": 1.1, "overpass-api.de": 2.0, "overpass.kumi.systems": 2.0, "api.postalpincode.in": 0.5}
 
     def __init__(self, transport=None, sleep=time.sleep, retries=3, timeout=30):
         self.transport = transport or _default_transport
@@ -92,11 +92,11 @@ class HttpClient:
         _, _, body = self.request("POST", url, h, json.dumps(payload).encode("utf-8"))
         return self._json(body, url)
 
-    def post_form(self, url, fields: dict, headers=None):
+    def post_form(self, url, fields: dict, headers=None, timeout=None):
         from urllib.parse import urlencode
         h = {"Content-Type": "application/x-www-form-urlencoded"}
         h.update(headers or {})
-        _, _, body = self.request("POST", url, h, urlencode(fields).encode("utf-8"))
+        _, _, body = self.request("POST", url, h, urlencode(fields).encode("utf-8"), timeout)
         return self._json(body, url)
 
     @staticmethod
