@@ -1,0 +1,122 @@
+# Builds LeadFinder.exe on Windows every time you save (commit) code to GitHub, tests it,
+# and ONLY if everything passes publishes it as the newest release. You never need to edit this file.
+name: Build LeadFinder.exe
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:          # lets you press "Run workflow" by hand on the Actions page
+
+permissions:
+  contents: write             # needed to create the release
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false   # never cancel a build half-way through publishing
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0     # full history so commits can be counted for the version number
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Work out the version number
+        id: ver
+        run: |
+          COUNT=$(git rev-list --count HEAD)
+          VERSION=$(python tools/compute_version.py "$COUNT")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "### Building Lead Finder $VERSION" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install build tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Run automatic tests (logic, updater, Google Sheets script rules)
+        run: python -m pytest -q -ra --maxfail=5 2>&1 | tee test-log.txt; exit "${PIPESTATUS[0]}"
+
+      - name: Test the Google Apps Script file
+        run: |
+          node --version
+          node tests/appsscript_test.js
+
+      - name: Build LeadFinder.exe
+        run: |
+          python tools/make_icon.py assets/LeadFinder.ico
+          python -m PyInstaller --noconfirm --clean LeadFinder.spec 2>&1 | tee build-log.txt; exit "${PIPESTATUS[0]}"
+          test -f dist/LeadFinder.exe
+
+      - name: Check the real EXE starts and builds its window
+        run: python tools/ci_smoke.py dist/LeadFinder.exe "${{ steps.ver.outputs.version }}"
+
+      - name: Check the real EXE can update itself and roll back
+        run: python tools/ci_updater_test.py dist/LeadFinder.exe "${{ steps.ver.outputs.version }}"
+
+      - name: Create checksum file
+        run: |
+          cd dist
+          HASH=$(python -c "import hashlib;print(hashlib.sha256(open('LeadFinder.exe','rb').read()).hexdigest())")
+          echo "$HASH  LeadFinder.exe" > LeadFinder.exe.sha256
+          cat LeadFinder.exe.sha256
+          ls -l LeadFinder.exe
+
+      - name: Keep the build files and logs (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: LeadFinder-build-${{ steps.ver.outputs.version }}
+          path: |
+            dist/LeadFinder.exe
+            dist/LeadFinder.exe.sha256
+            test-log.txt
+            build-log.txt
+          if-no-files-found: ignore
+          retention-days: 30
+
+      # ---- Everything above passed. Only now do we publish. ----
+      - name: Publish release (draft first, then make it the latest)
+        if: github.event_name != 'pull_request' && success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          TAG="v$VERSION"
+          # remove a leftover from an earlier failed attempt for the same version
+          if gh release view "$TAG" >/dev/null 2>&1; then gh release delete "$TAG" --yes --cleanup-tag; fi
+          gh release create "$TAG" dist/LeadFinder.exe dist/LeadFinder.exe.sha256 \
+            --draft --target "$GITHUB_SHA" --title "Lead Finder $VERSION" \
+            --notes "Lead Finder $VERSION  
+          Download **LeadFinder.exe** below and double-click it. Already installed? Open the app > Settings > Update App.
+
+          Automatic checks passed for this build: unit tests, Google Sheets script tests, EXE start-up test, EXE update and rollback test.
+          SHA-256: $(cut -d' ' -f1 dist/LeadFinder.exe.sha256)" \
+            --generate-notes
+          # verify the uploaded files really are what we built
+          mkdir verify && cd verify
+          gh release download "$TAG" --pattern "LeadFinder.exe*"
+          python - <<'PY'
+          import hashlib, re
+          want = re.search(r"[0-9a-f]{64}", open("LeadFinder.exe.sha256").read()).group(0)
+          got = hashlib.sha256(open("LeadFinder.exe", "rb").read()).hexdigest()
+          assert want == got, "uploaded file does not match checksum"
+          print("Release asset verified:", got)
+          PY
+          cd ..
+          gh release edit "$TAG" --draft=false --latest
+          echo "### Published: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"
