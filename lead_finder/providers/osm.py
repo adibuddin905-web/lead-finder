@@ -5,7 +5,8 @@ from ..http import HttpError
 from ..models import Candidate
 from . import ProviderError
 
-OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+OVERPASS_URLS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]
+OVERPASS_URL = OVERPASS_URLS[0]
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 
 
@@ -89,15 +90,21 @@ class OSMProvider:
         lat, lon = loc
         r = int(self.radius)
         around = f"(around:{r},{lat},{lon})"
-        q = (f'[out:json][timeout:60];('
+        q = (f'[out:json][timeout:45];('
              f'nwr["shop"~"^(wholesale|convenience|grocery|general|variety_store|supermarket|spices)$"]{around};'
              f'nwr["wholesale"]{around};'
              f'nwr["name"~"wholesale|distributor|stockist|traders|agencies",i]["shop"]{around};'
              f');out tags center 200;')
-        try:
-            data = self.http.post_form(OVERPASS_URL, {"data": q})
-        except HttpError as e:
-            raise ProviderError(str(e))
+        data, last = None, None
+        for url in OVERPASS_URLS:          # if the first free server is busy, try the second one
+            try:
+                data = self.http.post_form(url, {"data": q}, timeout=80)
+                break
+            except HttpError as e:
+                last = e
+        if data is None:
+            raise ProviderError(f"The free map servers are busy right now ({last}). Try again in a few minutes, "
+                                "or lower the search radius in Settings.")
         out = []
         for el in data.get("elements", []):
             c = candidate_from_element(el, pincode, city_hint)
